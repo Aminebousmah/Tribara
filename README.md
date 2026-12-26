@@ -15,6 +15,8 @@ Projet de fin d'études, ECE Paris.
 
 *Première étape du parcours. Les suivantes demandent une clé API.*
 
+**Sommaire** : [Le problème](#le-problème) · [L'approche](#lapproche) · [Ce qui tourne](#ce-qui-tourne) · [Dans le détail](#dans-le-détail) · [Biais et données](#le-parti-pris-sur-les-biais) · [Démarrage](#démarrage) · [Limites](#limites) · [L'équipe](#léquipe)
+
 ## Le problème
 
 Notre étude de terrain auprès de **20 acteurs du recrutement** a fait ressortir deux constats :
@@ -46,19 +48,64 @@ flowchart TD
 
 - **Parcours en trois étapes** : description du poste, validation des critères, résultats classés.
 - **Plusieurs entrées** : texte libre, métier, secteur, localisation, ou fiche de poste en PDF ou Word. Le texte du fichier est extrait dans le navigateur, sans envoi du fichier.
-- **Critères réorganisables** en trois niveaux, par glisser-déposer.
+- **Critères réorganisables** en trois niveaux, par glisser-déposer. Le recruteur peut aussi en ajouter ou en jeter à la corbeille.
 - **Notation par candidat** : score /100, années d'expérience pertinentes pour ce poste plutôt que le total de carrière, justification factuelle en français.
 - **Résultats progressifs** : les 3 premiers profils s'affichent d'abord, les suivants arrivent au fil de l'eau.
 - **Filtres combinables** sur compétences, expérience, formation et localisation.
+
+## Dans le détail
+
+### 1. De l'offre aux critères
+
+`POST /api/generate-keywords` reçoit le texte de l'offre et renvoie toujours la même structure :
+
+```jsonc
+{
+  "job_title": "...",
+  "seniority": "...",          // chaîne vide si l'offre ne le dit pas
+  "location": "...",
+  "summary": "...",
+  "keywords": {
+    "competencies": {
+      "must_have": ["..."],      // indispensables
+      "nice_to_have": ["..."],   // appréciés
+      "complementary": ["..."]   // différenciants
+    }
+  }
+}
+```
+
+Le prompt demande 4 à 8 mots-clés par niveau, sans doublon, et interdit d'inventer une information absente.
+
+### 2. Des critères à la note
+
+`POST /api/score-resume` note **un candidat par appel**, avec les critères corrigés par le recruteur :
+
+```jsonc
+{
+  "rating": 0,                 // de 0 à 100
+  "relevant_experience": 0,    // années utiles pour ce poste
+  "explanation": "..."         // deux à trois phrases : ce qui correspond, ce qui manque
+}
+```
+
+Les indispensables pèsent le plus lourd, puis les appréciés, puis les différenciants. Cette pondération est une consigne donnée au modèle, pas une formule : deux passages peuvent donner des notes légèrement différentes.
+
+### 3. Les choix techniques
+
+- **Sortie structurée.** L'API impose un schéma JSON au modèle. Il n'y a donc pas de texte libre à nettoyer, et une réponse tronquée est refusée au lieu d'être affichée.
+- **Effort adapté à la tâche.** Moyen pour comprendre l'offre, bas pour noter un CV, où la rapidité compte davantage.
+- **Erreurs lisibles.** Clé invalide, quota atteint ou API injoignable : chaque cas a son message et son code HTTP.
+- **Saisie assistée.** Listes de 360 métiers, 148 secteurs et 626 villes pour compléter la description.
 
 ## Le parti pris sur les biais
 
 Le recrutement assisté par IA a un problème documenté de biais. Deux garde-fous sont dans le code :
 
-- **Le modèle ne voit pas l'identité.** `app/api/score-resume/route.ts` ne lui transmet que l'intitulé, le résumé, la localisation, les formations, les expériences et les compétences. Le prompt interdit aussi tout commentaire sur l'identité, l'âge, le genre ou l'origine supposés.
+- **Le modèle ne voit pas l'identité.** `app/api/score-resume/route.ts` retire le nom, la photo, l'email, le téléphone et le profil LinkedIn avant l'appel. Restent l'intitulé, le résumé, la localisation, les formations, les expériences, les compétences, les langues et les loisirs. Le prompt interdit aussi tout commentaire sur l'identité, l'âge, le genre ou l'origine supposés.
 - **Chaque score est justifié.** Une note sans explication ne se conteste pas. Ici, deux ou trois phrases disent ce qui correspond et ce qui manque.
 
-Ces garde-fous réduisent le risque sans le supprimer : un parcours ou une localisation peuvent aussi porter des biais, et aucun audit n'a été mené sur ce point.
+Ces garde-fous réduisent le risque sans le supprimer. Les dates d'études laissent deviner un âge, une langue ou une ville peuvent suggérer une origine, et un nom cité dans le résumé n'est pas détecté. Aucun audit n'a été mené sur ce point.
 
 ## Démarrage
 
@@ -70,11 +117,16 @@ cp .env.example .env.local     # renseigner ANTHROPIC_API_KEY
 npm run dev                    # http://localhost:3000/search
 ```
 
-La clé n'est lue que côté serveur, dans `app/api/**`. Chaque candidat noté correspond à un appel payant au modèle.
+Il faut Node.js et une [clé API Anthropic](https://console.anthropic.com/settings/keys). La clé n'est lue que côté serveur, par `lib/anthropic.ts`. Chaque candidat noté correspond à un appel payant au modèle.
+
+Pour vérifier les types et la compilation :
 
 ```bash
-npx tsc --noEmit && npm run build
+npx tsc --noEmit
+npm run build
 ```
+
+Le script `scripts/parse_resume.py` a servi à préparer les CV de démonstration, par OCR. L'application ne l'appelle pas, et il demande Tesseract et Poppler.
 
 ## Structure
 
@@ -94,7 +146,10 @@ Toute la logique serveur tient dans deux route handlers Next.js, sans base de do
 ## Limites
 
 - **Pas d'évaluation de la qualité du tri.** Aucune mesure ne compare les scores au jugement d'un recruteur, et le gain de temps n'a pas été chronométré. L'objectif de départ, trier 300 candidatures en quelques minutes, reste à démontrer à ce volume.
-- **11 CV seulement** dans la démonstration, et aucune intégration à un ATS.
+- **11 CV seulement** dans la démonstration, déjà structurés. L'application ne permet pas encore d'importer ses propres CV, et n'est reliée à aucun ATS.
+- **Un candidat après l'autre.** Les notes sont demandées à la suite, jamais en parallèle : à 300 candidatures, l'attente serait longue.
+- **Fiches de poste nettoyées grossièrement.** L'extraction depuis un PDF ou un Word perd les accents et corrige certains mots par des règles simples.
+- **Pas de tests automatisés.**
 - **Coût et confidentialité.** Le contenu des CV, sans l'identité, part vers une API tierce. La conformité RGPD de bout en bout reste à traiter avant tout usage réel.
 
 ## Suite
